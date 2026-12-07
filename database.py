@@ -44,7 +44,7 @@ def delete_value(key):
     return 0
 
 
-# Append a batch of changes to disk
+# Append changes to disk
 def write_log(changes):
     with open(DB_FILE, "a") as file:
         file.write(json.dumps(changes) + "\n")
@@ -61,7 +61,7 @@ def save_value(key, value, expiry=None):
         write_log([change])
 
 
-# Rebuild the index on startup
+# Rebuild database on startup
 def load_database():
     if os.path.exists(DB_FILE):
         with open(DB_FILE, "r") as file:
@@ -136,7 +136,7 @@ def main():
             for key in parts[1:]:
                 value = get_value(key)
                 values.append(
-                    value if value is not None else "NULL"
+                    value if isinstance(value, str) else "NULL"
                 )
             print(" ".join(values), flush=True)
 
@@ -178,6 +178,61 @@ def main():
                     if parts[1] <= key <= parts[2]:
                         keys.append(key)
             print(" ".join(sorted(keys)), flush=True)
+
+        elif command == "HSET" and len(parts) >= 4:
+            key = parts[1]
+            field = parts[2]
+            value = " ".join(parts[3:])
+            record = find_record(key)
+
+            if record is None:
+                fields = []
+                expiry = None
+            elif isinstance(record[1], list) \
+                    and record[1][0] == "hash":
+                fields = copy.deepcopy(record[1][1])
+                expiry = record[2]
+            else:
+                print("ERROR", flush=True)
+                continue
+
+            added = 1
+
+            for item in fields:
+                if item[0] == field:
+                    item[1] = value
+                    added = 0
+                    break
+
+            if added:
+                fields.append([field, value])
+
+            data = ["hash", fields]
+            save_value(key, data, expiry)
+            set_value(key, data, expiry)
+            print(added, flush=True)
+
+        elif command == "HGET" and len(parts) == 3:
+            data = get_value(parts[1])
+            result = "NULL"
+
+            if isinstance(data, list) and data[0] == "hash":
+                for field, value in data[1]:
+                    if field == parts[2]:
+                        result = value
+                        break
+
+            print(result, flush=True)
+
+        elif command == "HGETALL" and len(parts) == 2:
+            data = get_value(parts[1])
+            result = []
+
+            if isinstance(data, list) and data[0] == "hash":
+                for field, value in data[1]:
+                    result.extend([field, value])
+
+            print(" ".join(result), flush=True)
 
         elif command == "BEGIN":
             if transaction is not None:
