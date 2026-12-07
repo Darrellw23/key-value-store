@@ -234,6 +234,68 @@ def main():
 
             print(" ".join(result), flush=True)
 
+        elif command in ("LPUSH", "RPUSH") and len(parts) >= 3:
+            key = parts[1]
+            value = " ".join(parts[2:])
+            record = find_record(key)
+
+            if record is None:
+                items = []
+                expiry = None
+            elif isinstance(record[1], list) \
+                    and record[1][0] == "list":
+                items = copy.deepcopy(record[1][1])
+                expiry = record[2]
+            else:
+                print("ERROR", flush=True)
+                continue
+
+            if command == "LPUSH":
+                items.insert(0, value)
+            else:
+                items.append(value)
+
+            data = ["list", items]
+            save_value(key, data, expiry)
+            set_value(key, data, expiry)
+            print(len(items), flush=True)
+
+        elif command == "LRANGE" and len(parts) == 4:
+            data = get_value(parts[1])
+
+            try:
+                start = int(parts[2])
+                stop = int(parts[3])
+            except ValueError:
+                print("ERROR", flush=True)
+                continue
+
+            if data is None:
+                print("", flush=True)
+                continue
+
+            if not isinstance(data, list) or data[0] != "list":
+                print("ERROR", flush=True)
+                continue
+
+            items = data[1]
+            size = len(items)
+
+            if start < 0:
+                start += size
+
+            if stop < 0:
+                stop += size
+
+            start = max(0, start)
+            stop = min(size - 1, stop)
+
+            if start > stop:
+                print("", flush=True)
+            else:
+                print(" ".join(items[start:stop + 1]),
+                      flush=True)
+
         elif command == "BEGIN":
             if transaction is not None:
                 print("ERROR", flush=True)
