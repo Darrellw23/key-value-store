@@ -1,0 +1,23 @@
+name: Database CI
+
+on: [push, pull_request]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Install linter
+        run: pip install flake8
+
+      - name: Check code quality
+        run: flake8 . --max-line-length=88
+
+      - name: Run database tests
+        run: python -m unittest -v
