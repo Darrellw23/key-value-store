@@ -1,8 +1,10 @@
-import sys
+"""Persistent key-value database with transaction support."""
+
+import copy
 import json
 import os
+import sys
 import time
-import copy
 
 DB_FILE = "data.db"
 records = []
@@ -10,8 +12,8 @@ transaction = None
 pending = []
 
 
-# Custom list-based index
 def set_value(key, value, expiry=None):
+    """Insert or update a record in the custom index."""
     for record in records:
         if record[0] == key:
             record[1] = value
@@ -21,6 +23,7 @@ def set_value(key, value, expiry=None):
 
 
 def find_record(key):
+    """Find a record and remove it if expired."""
     for record in records:
         if record[0] == key:
             if record[2] is not None:
@@ -32,11 +35,13 @@ def find_record(key):
 
 
 def get_value(key):
+    """Retrieve a stored value."""
     record = find_record(key)
     return record[1] if record else None
 
 
 def delete_value(key):
+    """Remove a record from the index."""
     record = find_record(key)
     if record:
         records.remove(record)
@@ -44,8 +49,8 @@ def delete_value(key):
     return 0
 
 
-# Append changes to disk
 def write_log(changes):
+    """Append changes to persistent storage."""
     with open(DB_FILE, "a") as file:
         file.write(json.dumps(changes) + "\n")
         file.flush()
@@ -53,6 +58,7 @@ def write_log(changes):
 
 
 def save_value(key, value, expiry=None):
+    """Save immediately or stage a transaction change."""
     change = [key, value, expiry]
 
     if transaction is not None:
@@ -61,8 +67,8 @@ def save_value(key, value, expiry=None):
         write_log([change])
 
 
-# Rebuild database on startup
 def load_database():
+    """Rebuild the index from the append-only log."""
     if os.path.exists(DB_FILE):
         with open(DB_FILE, "r") as file:
             for line in file:
@@ -86,11 +92,142 @@ def load_database():
                         else:
                             set_value(key, value, expiry)
 
-                except (ValueError, IndexError):
+                except (ValueError, IndexError, TypeError):
                     continue
 
 
+def output(value):
+    """Write a response to standard output."""
+    print(value, flush=True)
+
+
+def range_keys(start, end):
+    """Return sorted keys within optional boundaries."""
+    if start in ('""', "''"):
+        start = ""
+
+    if end in ('""', "''"):
+        end = ""
+
+    keys = []
+
+    for record in records[:]:
+        key = record[0]
+
+        if find_record(key) is None:
+            continue
+
+        lower = not start or key >= start
+        upper = not end or key <= end
+
+        if lower and upper:
+            keys.append(key)
+
+    return sorted(keys)
+
+
+def push_item(command, key, value):
+    """Add an item to either end of a list."""
+    record = find_record(key)
+
+    if record is None:
+        items = []
+        expiry = None
+    elif isinstance(record[1], list) \
+            and record[1][0] == "list":
+        items = copy.deepcopy(record[1][1])
+        expiry = record[2]
+    else:
+        output("ERROR")
+        return
+
+    if command == "LPUSH":
+        items.insert(0, value)
+    else:
+        items.append(value)
+
+    data = ["list", items]
+    save_value(key, data, expiry)
+    set_value(key, data, expiry)
+    output(len(items))
+
+
+def pop_item(command, key):
+    """Remove and return an item from either end."""
+    record = find_record(key)
+
+    if record is None:
+        output("")
+        return
+
+    if not isinstance(record[1], list) \
+            or record[1][0] != "list":
+        output("ERROR")
+        return
+
+    items = copy.deepcopy(record[1][1])
+    expiry = record[2]
+
+    if not items:
+        output("")
+        return
+
+    if command == "LPOP":
+        value = items.pop(0)
+    else:
+        value = items.pop()
+
+    if items:
+        data = ["list", items]
+        save_value(key, data, expiry)
+        set_value(key, data, expiry)
+    else:
+        save_value(key, None)
+        delete_value(key)
+
+    output(value)
+
+
+def list_range(key, start, stop):
+    """Return list items within inclusive indexes."""
+    data = get_value(key)
+
+    try:
+        start = int(start)
+        stop = int(stop)
+    except ValueError:
+        output("ERROR")
+        return
+
+    if data is None:
+        output("END")
+        return
+
+    if not isinstance(data, list) or data[0] != "list":
+        output("ERROR")
+        return
+
+    items = data[1]
+    size = len(items)
+
+    if start < 0:
+        start += size
+
+    if stop < 0:
+        stop += size
+
+    start = max(0, start)
+    stop = min(size - 1, stop)
+
+    if start <= stop:
+        for item in items[start:stop + 1]:
+            output(item)
+
+    output("END")
+
+
 def main():
+    """Read and execute database commands."""
     global transaction, pending
 
     load_database()
@@ -103,27 +240,27 @@ def main():
 
         command = parts[0].upper()
 
+        # Basic key-value commands
         if command == "SET" and len(parts) >= 3:
             key = parts[1]
             value = " ".join(parts[2:])
             save_value(key, value)
             set_value(key, value)
-            print("OK", flush=True)
+            output("OK")
 
         elif command == "GET" and len(parts) == 2:
             value = get_value(parts[1])
-            print(value if value is not None else "NULL",
-                  flush=True)
+            output(value if value is not None else "")
 
         elif command == "DEL" and len(parts) == 2:
             key = parts[1]
             save_value(key, None)
-            print(delete_value(key), flush=True)
+            output(delete_value(key))
 
         elif command == "EXISTS" and len(parts) == 2:
-            print(int(find_record(parts[1]) is not None),
-                  flush=True)
+            output(int(find_record(parts[1]) is not None))
 
+        # Multiple-key operations
         elif command == "MSET" and len(parts) >= 3 \
                 and len(parts) % 2 == 1:
             for i in range(1, len(parts), 2):
@@ -131,56 +268,52 @@ def main():
                 value = parts[i + 1]
                 save_value(key, value)
                 set_value(key, value)
-            print("OK", flush=True)
+            output("OK")
 
         elif command == "MGET" and len(parts) >= 2:
-            values = []
             for key in parts[1:]:
                 value = get_value(key)
-                values.append(
-                    value if isinstance(value, str) else "NULL"
-                )
-            print(" ".join(values), flush=True)
+                output(value if isinstance(value, str) else "")
 
+        # Expiration commands
         elif command == "EXPIRE" and len(parts) == 3:
             record = find_record(parts[1])
 
             try:
                 seconds = int(parts[2])
             except ValueError:
-                print("ERROR", flush=True)
+                output("ERROR")
                 continue
 
             if record:
                 expiry = time.time() + seconds
                 save_value(record[0], record[1], expiry)
                 record[2] = expiry
-                print("1", flush=True)
+                output(1)
             else:
-                print("0", flush=True)
+                output(0)
 
         elif command == "TTL" and len(parts) == 2:
             record = find_record(parts[1])
 
             if record is None:
-                print("-2", flush=True)
+                output(-2)
             elif record[2] is None:
-                print("-1", flush=True)
+                output(-1)
             else:
                 remaining = max(
                     0, int(record[2] - time.time())
                 )
-                print(remaining, flush=True)
+                output(remaining)
 
+        # Sorted range queries
         elif command == "RANGE" and len(parts) == 3:
-            keys = []
-            for record in records[:]:
-                key = record[0]
-                if find_record(key) is not None:
-                    if parts[1] <= key <= parts[2]:
-                        keys.append(key)
-            print(" ".join(sorted(keys)), flush=True)
+            for key in range_keys(parts[1], parts[2]):
+                output(key)
 
+            output("END")
+
+        # Hash operations
         elif command == "HSET" and len(parts) >= 4:
             key = parts[1]
             field = parts[2]
@@ -195,7 +328,7 @@ def main():
                 fields = copy.deepcopy(record[1][1])
                 expiry = record[2]
             else:
-                print("ERROR", flush=True)
+                output("ERROR")
                 continue
 
             added = 1
@@ -212,7 +345,7 @@ def main():
             data = ["hash", fields]
             save_value(key, data, expiry)
             set_value(key, data, expiry)
-            print(added, flush=True)
+            output(added)
 
         elif command == "HGET" and len(parts) == 3:
             data = get_value(parts[1])
@@ -224,7 +357,7 @@ def main():
                         result = value
                         break
 
-            print(result, flush=True)
+            output(result)
 
         elif command == "HGETALL" and len(parts) == 2:
             data = get_value(parts[1])
@@ -234,70 +367,19 @@ def main():
                 for field, value in data[1]:
                     result.extend([field, value])
 
-            print(" ".join(result), flush=True)
+            output(" ".join(result))
 
+        # List operations
         elif command in ("LPUSH", "RPUSH") and len(parts) >= 3:
-            key = parts[1]
-            value = " ".join(parts[2:])
-            record = find_record(key)
+            push_item(command, parts[1], " ".join(parts[2:]))
 
-            if record is None:
-                items = []
-                expiry = None
-            elif isinstance(record[1], list) \
-                    and record[1][0] == "list":
-                items = copy.deepcopy(record[1][1])
-                expiry = record[2]
-            else:
-                print("ERROR", flush=True)
-                continue
-
-            if command == "LPUSH":
-                items.insert(0, value)
-            else:
-                items.append(value)
-
-            data = ["list", items]
-            save_value(key, data, expiry)
-            set_value(key, data, expiry)
-            print(len(items), flush=True)
+        elif command in ("LPOP", "RPOP") and len(parts) == 2:
+            pop_item(command, parts[1])
 
         elif command == "LRANGE" and len(parts) == 4:
-            data = get_value(parts[1])
+            list_range(parts[1], parts[2], parts[3])
 
-            try:
-                start = int(parts[2])
-                stop = int(parts[3])
-            except ValueError:
-                print("ERROR", flush=True)
-                continue
-
-            if data is None:
-                print("", flush=True)
-                continue
-
-            if not isinstance(data, list) or data[0] != "list":
-                print("ERROR", flush=True)
-                continue
-
-            items = data[1]
-            size = len(items)
-
-            if start < 0:
-                start += size
-
-            if stop < 0:
-                stop += size
-
-            start = max(0, start)
-            stop = min(size - 1, stop)
-
-            if start > stop:
-                print("", flush=True)
-            else:
-                print(" ".join(items[start:stop + 1]),
-                      flush=True)
-
+        # Integer counters
         elif command in ("INCR", "DECR") and len(parts) == 2:
             key = parts[1]
             record = find_record(key)
@@ -311,7 +393,7 @@ def main():
                 try:
                     number = int(record[1])
                 except (ValueError, TypeError):
-                    print("ERROR", flush=True)
+                    output("ERROR")
                     continue
 
             if command == "INCR":
@@ -321,45 +403,47 @@ def main():
 
             save_value(key, str(number), expiry)
             set_value(key, str(number), expiry)
-            print(number, flush=True)
+            output(number)
 
+        # Persistent database reset
         elif command == "FLUSHDB" and len(parts) == 1:
             save_value(None, None)
             records.clear()
-            print("OK", flush=True)
+            output("OK")
 
+        # Transaction management
         elif command == "BEGIN":
             if transaction is not None:
-                print("ERROR", flush=True)
+                output("ERROR")
             else:
                 transaction = copy.deepcopy(records)
                 pending = []
-                print("OK", flush=True)
+                output("OK")
 
         elif command == "COMMIT":
             if transaction is None:
-                print("ERROR", flush=True)
+                output("ERROR")
             else:
                 if pending:
                     write_log(pending)
                 transaction = None
                 pending = []
-                print("OK", flush=True)
+                output("OK")
 
         elif command == "ABORT":
             if transaction is None:
-                print("ERROR", flush=True)
+                output("ERROR")
             else:
                 records[:] = transaction
                 transaction = None
                 pending = []
-                print("OK", flush=True)
+                output("OK")
 
         elif command == "EXIT":
             break
 
         else:
-            print("ERROR", flush=True)
+            output("ERROR")
 
 
 if __name__ == "__main__":
