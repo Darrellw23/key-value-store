@@ -79,7 +79,9 @@ def load_database():
                             if len(change) > 2 else None
                         )
 
-                        if value is None:
+                        if key is None:
+                            records.clear()
+                        elif value is None:
                             delete_value(key)
                         else:
                             set_value(key, value, expiry)
@@ -295,6 +297,36 @@ def main():
             else:
                 print(" ".join(items[start:stop + 1]),
                       flush=True)
+
+        elif command in ("INCR", "DECR") and len(parts) == 2:
+            key = parts[1]
+            record = find_record(key)
+
+            if record is None:
+                number = 0
+                expiry = None
+            else:
+                expiry = record[2]
+
+                try:
+                    number = int(record[1])
+                except (ValueError, TypeError):
+                    print("ERROR", flush=True)
+                    continue
+
+            if command == "INCR":
+                number += 1
+            else:
+                number -= 1
+
+            save_value(key, str(number), expiry)
+            set_value(key, str(number), expiry)
+            print(number, flush=True)
+
+        elif command == "FLUSHDB" and len(parts) == 1:
+            save_value(None, None)
+            records.clear()
+            print("OK", flush=True)
 
         elif command == "BEGIN":
             if transaction is not None:
