@@ -1,9 +1,12 @@
 import sys
+import json
+import os
 
-# Custom in-memory index using a list
+DB_FILE = "data.db"
 records = []
 
 
+# Custom list-based index
 def set_value(key, value):
     for record in records:
         if record[0] == key:
@@ -19,7 +22,29 @@ def get_value(key):
     return None
 
 
+# Append new records to disk
+def save_value(key, value):
+    with open(DB_FILE, "a") as file:
+        file.write(json.dumps([key, value]) + "\n")
+        file.flush()
+        os.fsync(file.fileno())
+
+
+# Rebuild the index on startup
+def load_database():
+    if os.path.exists(DB_FILE):
+        with open(DB_FILE, "r") as file:
+            for line in file:
+                try:
+                    key, value = json.loads(line)
+                    set_value(key, value)
+                except ValueError:
+                    continue
+
+
 def main():
+    load_database()
+
     for line in sys.stdin:
         parts = line.strip().split()
 
@@ -29,7 +54,10 @@ def main():
         command = parts[0].upper()
 
         if command == "SET" and len(parts) >= 3:
-            set_value(parts[1], " ".join(parts[2:]))
+            key = parts[1]
+            value = " ".join(parts[2:])
+            save_value(key, value)
+            set_value(key, value)
             print("OK", flush=True)
 
         elif command == "GET" and len(parts) == 2:
