@@ -2,9 +2,12 @@ import sys
 import json
 import os
 import time
+import copy
 
 DB_FILE = "data.db"
 records = []
+transaction = None
+pending = []
 
 
 # Custom list-based index
@@ -41,14 +44,21 @@ def delete_value(key):
     return 0
 
 
-# Append records to disk
-def save_value(key, value, expiry=None):
+# Append a batch of changes to disk
+def write_log(changes):
     with open(DB_FILE, "a") as file:
-        file.write(
-            json.dumps([key, value, expiry]) + "\n"
-        )
+        file.write(json.dumps(changes) + "\n")
         file.flush()
         os.fsync(file.fileno())
+
+
+def save_value(key, value, expiry=None):
+    change = [key, value, expiry]
+
+    if transaction is not None:
+        pending.append(change)
+    else:
+        write_log([change])
 
 
 # Rebuild the index on startup
@@ -58,18 +68,29 @@ def load_database():
             for line in file:
                 try:
                     data = json.loads(line)
-                    key, value = data[:2]
-                    expiry = data[2] if len(data) > 2 else None
 
-                    if value is None:
-                        delete_value(key)
-                    else:
-                        set_value(key, value, expiry)
-                except ValueError:
+                    if not isinstance(data[0], list):
+                        data = [data]
+
+                    for change in data:
+                        key, value = change[:2]
+                        expiry = (
+                            change[2]
+                            if len(change) > 2 else None
+                        )
+
+                        if value is None:
+                            delete_value(key)
+                        else:
+                            set_value(key, value, expiry)
+
+                except (ValueError, IndexError):
                     continue
 
 
 def main():
+    global transaction, pending
+
     load_database()
 
     for line in sys.stdin:
@@ -157,6 +178,33 @@ def main():
                     if parts[1] <= key <= parts[2]:
                         keys.append(key)
             print(" ".join(sorted(keys)), flush=True)
+
+        elif command == "BEGIN":
+            if transaction is not None:
+                print("ERROR", flush=True)
+            else:
+                transaction = copy.deepcopy(records)
+                pending = []
+                print("OK", flush=True)
+
+        elif command == "COMMIT":
+            if transaction is None:
+                print("ERROR", flush=True)
+            else:
+                if pending:
+                    write_log(pending)
+                transaction = None
+                pending = []
+                print("OK", flush=True)
+
+        elif command == "ABORT":
+            if transaction is None:
+                print("ERROR", flush=True)
+            else:
+                records[:] = transaction
+                transaction = None
+                pending = []
+                print("OK", flush=True)
 
         elif command == "EXIT":
             break
