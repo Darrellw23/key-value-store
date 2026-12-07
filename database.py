@@ -1,39 +1,52 @@
 import sys
 import json
 import os
+import time
 
 DB_FILE = "data.db"
 records = []
 
 
 # Custom list-based index
-def set_value(key, value):
+def set_value(key, value, expiry=None):
     for record in records:
         if record[0] == key:
             record[1] = value
+            record[2] = expiry
             return
-    records.append([key, value])
+    records.append([key, value, expiry])
 
 
-def get_value(key):
+def find_record(key):
     for record in records:
         if record[0] == key:
-            return record[1]
+            if record[2] is not None:
+                if time.time() >= record[2]:
+                    records.remove(record)
+                    return None
+            return record
     return None
 
 
+def get_value(key):
+    record = find_record(key)
+    return record[1] if record else None
+
+
 def delete_value(key):
-    for record in records:
-        if record[0] == key:
-            records.remove(record)
-            return 1
+    record = find_record(key)
+    if record:
+        records.remove(record)
+        return 1
     return 0
 
 
 # Append records to disk
-def save_value(key, value):
+def save_value(key, value, expiry=None):
     with open(DB_FILE, "a") as file:
-        file.write(json.dumps([key, value]) + "\n")
+        file.write(
+            json.dumps([key, value, expiry]) + "\n"
+        )
         file.flush()
         os.fsync(file.fileno())
 
@@ -44,11 +57,14 @@ def load_database():
         with open(DB_FILE, "r") as file:
             for line in file:
                 try:
-                    key, value = json.loads(line)
+                    data = json.loads(line)
+                    key, value = data[:2]
+                    expiry = data[2] if len(data) > 2 else None
+
                     if value is None:
                         delete_value(key)
                     else:
-                        set_value(key, value)
+                        set_value(key, value, expiry)
                 except ValueError:
                     continue
 
@@ -82,8 +98,8 @@ def main():
             print(delete_value(key), flush=True)
 
         elif command == "EXISTS" and len(parts) == 2:
-            exists = get_value(parts[1]) is not None
-            print(int(exists), flush=True)
+            print(int(find_record(parts[1]) is not None),
+                  flush=True)
 
         elif command == "MSET" and len(parts) >= 3 \
                 and len(parts) % 2 == 1:
@@ -102,6 +118,45 @@ def main():
                     value if value is not None else "NULL"
                 )
             print(" ".join(values), flush=True)
+
+        elif command == "EXPIRE" and len(parts) == 3:
+            record = find_record(parts[1])
+
+            try:
+                seconds = int(parts[2])
+            except ValueError:
+                print("ERROR", flush=True)
+                continue
+
+            if record:
+                expiry = time.time() + seconds
+                save_value(record[0], record[1], expiry)
+                record[2] = expiry
+                print("1", flush=True)
+            else:
+                print("0", flush=True)
+
+        elif command == "TTL" and len(parts) == 2:
+            record = find_record(parts[1])
+
+            if record is None:
+                print("-2", flush=True)
+            elif record[2] is None:
+                print("-1", flush=True)
+            else:
+                remaining = max(
+                    0, int(record[2] - time.time())
+                )
+                print(remaining, flush=True)
+
+        elif command == "RANGE" and len(parts) == 3:
+            keys = []
+            for record in records[:]:
+                key = record[0]
+                if find_record(key) is not None:
+                    if parts[1] <= key <= parts[2]:
+                        keys.append(key)
+            print(" ".join(sorted(keys)), flush=True)
 
         elif command == "EXIT":
             break
