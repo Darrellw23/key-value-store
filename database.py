@@ -22,7 +22,15 @@ def get_value(key):
     return None
 
 
-# Append new records to disk
+def delete_value(key):
+    for record in records:
+        if record[0] == key:
+            records.remove(record)
+            return 1
+    return 0
+
+
+# Append records to disk
 def save_value(key, value):
     with open(DB_FILE, "a") as file:
         file.write(json.dumps([key, value]) + "\n")
@@ -37,7 +45,10 @@ def load_database():
             for line in file:
                 try:
                     key, value = json.loads(line)
-                    set_value(key, value)
+                    if value is None:
+                        delete_value(key)
+                    else:
+                        set_value(key, value)
                 except ValueError:
                     continue
 
@@ -64,6 +75,33 @@ def main():
             value = get_value(parts[1])
             print(value if value is not None else "NULL",
                   flush=True)
+
+        elif command == "DEL" and len(parts) == 2:
+            key = parts[1]
+            save_value(key, None)
+            print(delete_value(key), flush=True)
+
+        elif command == "EXISTS" and len(parts) == 2:
+            exists = get_value(parts[1]) is not None
+            print(int(exists), flush=True)
+
+        elif command == "MSET" and len(parts) >= 3 \
+                and len(parts) % 2 == 1:
+            for i in range(1, len(parts), 2):
+                key = parts[i]
+                value = parts[i + 1]
+                save_value(key, value)
+                set_value(key, value)
+            print("OK", flush=True)
+
+        elif command == "MGET" and len(parts) >= 2:
+            values = []
+            for key in parts[1:]:
+                value = get_value(key)
+                values.append(
+                    value if value is not None else "NULL"
+                )
+            print(" ".join(values), flush=True)
 
         elif command == "EXIT":
             break
